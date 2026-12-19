@@ -3,55 +3,82 @@
 A Python-based desktop application that allows you to download YouTube videos with the best available quality and optionally add a moving watermark.
 
 ## Features
-- Download YouTube videos in the highest quality
+- Download individual YouTube videos or playlists
+- Download Best Quality in one click (plus output-folder selection)
+- Fetch formats manually and select individual playlist videos
 - Smart format selection based on resolution, FPS, and codec
 - Automatic best audio quality selection
-- Optional moving watermark
+- Optional moving text watermark, off by default, with editable wording
 - User-friendly GUI interface
 
 ## Requirements
-- Python 3.x
-- FFmpeg
-- yt-dlp
-- Tkinter (usually comes with Python)
+- Python 3.10+ with Tkinter
+- FFmpeg and FFprobe
+- yt-dlp and YouTube JavaScript support (see requirements.txt)
 
 ## Installation
 
 1. Clone the repository:
 ```bash
-git clone https://github.com/yourusername/YTDownloadWithWM.git
+git clone https://github.com/haithamthabt/YTDownloadWithWM.git
 cd YTDownloadWithWM
 ```
 
-2. Install Python dependencies:
-```bash
-pip install yt-dlp
-```
+2. Install FFmpeg and FFprobe. On macOS:
+   ```bash
+   brew install ffmpeg
+   ```
 
-3. Install FFmpeg:
-- **macOS** (using Homebrew):
-  ```bash
-  brew install ffmpeg
-  ```
-- **Windows**: Download from [FFmpeg official website](https://ffmpeg.org/download.html)
-- **Linux**:
-  ```bash
-  sudo apt-get install ffmpeg  # Ubuntu/Debian
-  sudo dnf install ffmpeg      # Fedora
-  ```
+3. **On macOS, double-click `Launch.command` in Finder.** The first launch creates a
+   local Python virtual environment and installs the download dependencies.
+   It uses a Tkinter-enabled Python already installed on your Mac. If Finder
+   refuses to open the script, use Terminal once in the checkout:
+   ```bash
+   chmod +x Launch.command
+   ```
+   If an installation or startup step fails, the launcher shows the error.
+
+   To run manually (including on Windows or Linux), install FFmpeg and a Python
+   with Tkinter, then run these commands in your preferred Python environment:
+   ```bash
+   python -m pip install -r requirements.txt
+   python main.py
+   ```
+
+   When YouTube changes its download service, update the launcher environment:
+   ```bash
+   .venv/bin/python -m pip install -U -r requirements.txt
+   ```
+   (On other platforms, update the Python environment used to run the app.)
 
 ## Usage
 
-1. Run the application:
+1. Paste an individual video URL or a playlist URL. If the URL points to a video
+   within a playlist, choose whether to download just that video or the playlist.
+2. Leave **Add Watermark** unchecked for an unwatermarked MP4. If checked, the
+   default text is **LIMITLESS MEDIA**; edit the text field to change it.
+   Custom text is remembered, but the checkbox starts unchecked each launch.
+3. Choose one action:
+   - **Download Best Quality:** select an output folder. The app automatically
+     chooses the best available separate video and audio streams (or a combined
+     stream when needed). For playlists, it downloads all available videos.
+   - **Fetch Best Video Formats:** view available formats, choose the format,
+     select or unselect individual playlist videos, and adjust their watermark
+     checkboxes before clicking **Download Video** or **Download Selected Videos**.
+4. Individual videos are saved directly in the selected folder; playlists use
+   the existing `Videos` subfolder. Existing files are not overwritten.
+
+Use the application only to download content you own or have permission to download.
+
+## Tests
+
 ```bash
-python main.py
+python -m unittest discover -s tests -v
 ```
 
-2. Enter a YouTube URL in the input field
-3. Click "Fetch Best Video Formats" to see available options
-4. Select your preferred format from the dropdown
-5. Choose whether to add a watermark
-6. Click "Download YouTube Video" and select the output folder
+Tests cover URL classification, format selection, playlist checkboxes, custom text,
+download errors, and a real local yt-dlp/FFmpeg merge and watermark. No YouTube
+downloads are required for the test suite.
 
 ## How It Works
 
@@ -66,7 +93,7 @@ python main.py
 
 ### Watermarking
 - Uses FFmpeg to add a moving text watermark
-- Preserves video quality while adding the watermark
+- Re-encodes the video when a watermark is enabled; otherwise merges/remuxes the selected streams without re-encoding
 - Optimized encoding settings for best quality/size ratio
 
 ## Project Structure
@@ -75,7 +102,9 @@ python main.py
 YTDownloadWithWM/
 ├── main.py          # GUI and main application logic
 ├── downloader.py    # YouTube download functionality
-└── watermark.py     # FFmpeg watermarking implementation
+├── watermark.py     # FFmpeg watermarking implementation
+├── Launch.command   # macOS double-click launcher
+└── requirements.txt # Python dependencies
 ```
 
 ### Components

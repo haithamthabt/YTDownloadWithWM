@@ -1,48 +1,30 @@
+"""Optional moving text watermark using FFmpeg."""
 import subprocess
+import tempfile
+from pathlib import Path
 
-def add_moving_watermark(input_file, output_file, watermark_text, video_codec="libx264", video_bitrate=None):
-    """
-    Adds a moving watermark to the input video using FFmpeg and saves it to the output file.
-    
-    Args:
-        input_file (str): Path to the input video file
-        output_file (str): Path where the watermarked video will be saved
-        watermark_text (str): Text to be used as watermark
-        video_codec (str): Video codec to use for encoding (default: "libx264")
-        video_bitrate (int, optional): Video bitrate in kbps. If None, uses CRF mode
-    
-    Raises:
-        RuntimeError: If FFmpeg fails to add the watermark
-    """
-    try:
-        # Determine the codec based on input format
-        # Use VP9 for WebM/VP9 inputs, H.264 for others
-        reencode_codec = "libvpx-vp9" if video_codec.lower().startswith("vp") else "libx264"
-        
-        # Set quality control: either bitrate or CRF (Constant Rate Factor)
-        bitrate_option = ["-b:v", f"{video_bitrate}k"] if video_bitrate else ["-crf", "22"]
 
-        # Build FFmpeg command with optimized settings
+def add_moving_watermark(input_file, output_file, watermark_text,
+                         video_codec="libx264", video_bitrate=None):
+    # Use a UTF-8 text file and disable expansion so punctuation, percent signs,
+    # Unicode, and FFmpeg expression-like text are rendered literally.
+    source = str(Path(input_file).resolve())
+    target = str(Path(output_file).resolve())
+    reencode_codec = "libvpx-vp9" if video_codec.lower().startswith("vp") else "libx264"
+    bitrate_option = ["-b:v", f"{video_bitrate}k"] if video_bitrate else ["-crf", "22"]
+    with tempfile.TemporaryDirectory(prefix="yt-watermark-") as folder:
+        Path(folder, "watermark.txt").write_text(watermark_text, encoding="utf-8")
         command = [
-            "ffmpeg", 
-            "-i", input_file,
-            # Watermark filter with moving text
-            "-vf", f"drawtext=text='{watermark_text}':font=Verdana:fontcolor=white:fontsize=24:"
-                  f"x='mod(t*0.5,w)':y='mod(t*0.2,h)'",
-            # Video encoding settings
-            "-c:v", reencode_codec,
-            *bitrate_option,
-            "-g", "60",              # Keyframe interval (1 sec at 60 FPS)
-            "-bufsize", "10M",       # Buffer size for rate control
+            "ffmpeg", "-nostdin", "-i", source,
+            "-vf", "drawtext=textfile=watermark.txt:expansion=none:font=Verdana:"
+                   "fontcolor=white:fontsize=24:x='mod(t*0.5,w)':y='mod(t*0.2,h)'",
+            "-c:v", reencode_codec, *bitrate_option,
+            "-g", "60", "-bufsize", "10M",
             "-maxrate", f"{video_bitrate}k" if video_bitrate else "1M",
-            "-c:a", "copy",          # Copy audio stream without re-encoding
-            "-map_metadata", "0",    # Copy global metadata
-            "-map_chapters", "0",    # Copy chapters
-            output_file
+            "-c:a", "copy", "-map_metadata", "0", "-map_chapters", "0", target,
         ]
-
-        # Execute FFmpeg command
-        subprocess.run(command, check=True)
-        
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"Failed to add watermark: {e}")
+        try:
+            subprocess.run(command, cwd=folder, check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE, text=True)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(f"FFmpeg watermark failed: {exc.stderr[-1500:]}") from exc
