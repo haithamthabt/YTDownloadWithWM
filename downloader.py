@@ -1,374 +1,246 @@
-from yt_dlp import YoutubeDL
-import subprocess
+"""YouTube metadata, format selection and downloads."""
 import os
+from pathlib import Path
 import re
+import tempfile
+from urllib.parse import parse_qs, urlparse
+from yt_dlp import YoutubeDL
 from watermark import add_moving_watermark
-import time
+
+DEFAULT_WATERMARK = "LIMITLESS MEDIA"
 
 
-#another url longer https://youtu.be/CdTtTCK2EPU?feature=shared
-# playlist url https://www.youtube.com/playlist?list=PLEIVUdJziotqs7DrYItyA-xhI07-1AJFx
-# or https://www.youtube.com/playlist?list=PLHc88y3ww4WCWc4kcXdQkEyo7zoGj7_uh
-#testing url https://youtu.be/wpJnigMKFmQ?feature=shared
+def url_kind(url):
+    """Classify explicit playlists and video links carrying a playlist ID."""
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("https", "http") or not (
+        host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com")
+    ):
+        raise ValueError("Enter a valid YouTube video or playlist URL.")
+    query = parse_qs(parsed.query)
+    has_list = bool(query.get("list"))
+    has_video = bool(query.get("v")) or (
+        host == "youtu.be" and bool(parsed.path.strip("/"))
+    ) or parsed.path.startswith(("/shorts/", "/live/", "/embed/"))
+    if has_list and has_video:
+        return "mixed"
+    if has_list or parsed.path.rstrip("/") == "/playlist":
+        return "playlist"
+    if has_video:
+        return "video"
+    raise ValueError("Enter a YouTube video or playlist URL.")
 
-def extract_video_info(video_url):
-    """
-    Extracts video information and formats using yt_dlp.
-    """
-    try:
-        with YoutubeDL({'quiet': True}) as ydl:
-            info = ydl.extract_info(video_url, download=False)
-            return info.get('formats', [])
-    except Exception as e:
-        print(f"An error occurred while extracting info: {e}")
-        return None
-
-def get_best_audio_format(formats):
-    """
-    Finds the best audio format based on bitrate (abr).
-    """
-    audio_formats = [f for f in formats if f.get('acodec', 'none') != 'none' and f.get('vcodec', 'none') == 'none']
-    best_audio = max(audio_formats, key=lambda f: f.get('abr', 0))
-    return best_audio
-
-def get_best_video_format(formats):
-    """
-    Finds the best video format based on resolution, FPS, and codec (VP9 > AVC1).
-    """
-    video_formats = [f for f in formats if f.get('acodec', 'none') == 'none' and f.get('vcodec', 'none') != 'none']
-
-    # Step 1: Highest resolution
-    max_height = max(f.get('height', 0) for f in video_formats)
-    highest_res_videos = [f for f in video_formats if f.get('height', 0) == max_height]
-
-    # Step 2: Highest FPS among highest resolution
-    max_fps = max(f.get('fps', 0) for f in highest_res_videos)
-    highest_res_and_fps_videos = [f for f in highest_res_videos if f.get('fps', 0) == max_fps]
-
-    # Step 3: Best codec (VP9 > AVC1)
-    if any(f.get('vcodec', '').lower().startswith("vp9") or f.get('vcodec', '').lower().startswith("vp09") for f in highest_res_and_fps_videos):
-        best_codec_videos = [f for f in highest_res_and_fps_videos if "vp9" in f.get('vcodec', '').lower() or "vp09" in f.get('vcodec', '').lower()]
-    else:
-        best_codec_videos = [f for f in highest_res_and_fps_videos if "avc1" in f.get('vcodec', '').lower()]
-
-    # Select the best video format
-    best_video = best_codec_videos[0] if best_codec_videos else highest_res_and_fps_videos[0]
-    return best_video
-
-def filter_matching_video_formats(formats, best_video):
-    """
-    Filters video formats matching the best video's FPS and codec.
-    Excludes formats with audio and formats without a file size.
-    """
-    matching_formats = [
-        f for f in formats
-        if f.get('fps', 0) == best_video.get('fps', 0) and
-           f.get('acodec', 'none') == 'none' and  # Exclude formats with audio
-           (
-               f.get('vcodec', '').lower().startswith("vp")  # VP9 or variants like vp09.xxx
-               if best_video.get('vcodec', '').lower().startswith("vp")
-               else "avc1" in f.get('vcodec', '').lower()  # Match avc1 codec
-           ) and
-           f.get('filesize') is not None  # Ensure file size exists
-    ]
-    return matching_formats
 
 def is_playlist(url):
-    """
-    Determine if the given URL is a YouTube playlist.
-    
-    Args:
-        url (str): YouTube URL to check
-        
-    Returns:
-        bool: True if URL is a playlist, False otherwise
-    """
-    # Check for common playlist URL patterns
-    playlist_patterns = [
-        r'youtube\.com/playlist\?list=',           # Standard playlist URL
-        r'youtube\.com/watch\?.*&list=',           # Video within playlist
-        r'youtu\.be/.*[?&]list=',                  # Shortened URL with playlist
-    ]
-    
-    # Convert URL to lowercase for case-insensitive matching
-    url_lower = url.lower()
-    
-    # Check if URL matches any playlist pattern
-    return any(re.search(pattern, url_lower) for pattern in playlist_patterns)
+    return url_kind(url) in ("playlist", "mixed")
 
-def get_playlist_urls(playlist_url):
-    """
-    Extract URLs of all videos in a playlist.
-    
-    Args:
-        playlist_url (str): URL of the YouTube playlist
-        
-    Returns:
-        list: List of video URLs in the playlist
-    """
-    ydl_opts = {
-        'extract_flat': True,  # Don't download videos, just get metadata
-        'quiet': True,
-        'no_warnings': True,
-        'ignoreerrors': True,  # Skip unavailable videos
-    }
-    
-    try:
-        with YoutubeDL(ydl_opts) as ydl:
-            playlist_info = ydl.extract_info(playlist_url, download=False)
-            
-            if not playlist_info:
-                raise ValueError("Could not extract playlist information")
-            
-            # Extract just the video URLs
-            video_urls = []
-            for entry in playlist_info['entries']:
-                if entry and entry.get('url') or entry.get('webpage_url'):
-                    # Prefer direct URL if available, fallback to webpage_url
-                    url = entry.get('url') or entry.get('webpage_url')
-                    video_urls.append(url)
-            
-            return video_urls
-            
-    except Exception as e:
-        raise Exception(f"Error extracting playlist URLs: {str(e)}")
+
+def _extract(url, **options):
+    with YoutubeDL({"quiet": True, **options}) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if not info:
+        raise ValueError("YouTube did not return video information.")
+    return info
+
+
+def extract_video_info(video_url):
+    return _extract(video_url, noplaylist=True).get("formats", [])
+
 
 def get_video_formats(video_url):
-    """
-    Extracts video formats for a given video URL.
-    """
-    try:
-        formats = extract_video_info(video_url)
-        return formats
-    except Exception as e:
-        raise Exception(f"Error extracting video formats: {str(e)}")
+    return extract_video_info(video_url)
 
-def is_encoder_available(encoder):
-    try:
-        result = subprocess.run(['ffmpeg', '-encoders'], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        encoders_list = result.stdout.decode('utf-8')
-        
-        # Print the list of available encoders
-        #print(encoders_list)
-        
-        # Pause execution until the user presses Enter
-        #input("Press Enter to continue...")
-        
-        return encoder in encoders_list
-    except FileNotFoundError:
-        return False
 
-def select_video_codec(prefer_cpu=False):
-    if prefer_cpu:
-        return 'libx264'  # Force CPU processing
+def _number(fmt, key):
+    return fmt.get(key) or 0
 
-    # Check for NVIDIA GPU
-    if is_encoder_available('h264_nvenc'):
-        return 'h264_nvenc'  # Use NVIDIA GPU
 
-    # Check for Intel GPU
-    if is_encoder_available('h264_qsv'):
-        return 'h264_qsv'  # Use Intel GPU
+def _has_video(fmt):
+    return fmt.get("vcodec") not in (None, "", "none") and not fmt.get("has_drm")
 
-    # Check for AMD GPU
-    if is_encoder_available('h264_amf'):
-        return 'h264_amf'  # Use AMD GPU
 
-    # Check for VideoToolbox
-    if is_encoder_available('h264_videotoolbox'):
-        return 'h264_videotoolbox'  # Use VideoToolbox for H.264
+def _has_audio(fmt):
+    return fmt.get("acodec") not in (None, "", "none") and not fmt.get("has_drm")
 
-    # Default to CPU if no GPU is available
-    return 'libx264'
 
-def download_video(video_url, video_format_id, audio_format_id, output_path, watermark=True, watermark_text="LIMITLESS MEDIA", progress_callback=None):
-    """
-    Downloads the selected video and audio formats, merges them, applies a watermark if enabled,
-    and removes the temporary merged file after successfully creating the watermarked file.
-    Also adds audio bitrate metadata to the output file.
-    """
-    try:
-        # Progress hook function for yt_dlp
-        def progress_hook(d):
-            if d['status'] == 'downloading':
-                downloaded_bytes = d.get('downloaded_bytes', 0)
-                total_bytes = d.get('total_bytes', 1)
-                percentage = (downloaded_bytes / total_bytes) * 100
-                if progress_callback:
-                    progress_callback(percentage)  # Update the progress bar
-            elif d['status'] == 'finished':
-                if progress_callback:
-                    progress_callback(100)  # Ensure progress reaches 100% at the end
+def _codec_family(fmt):
+    codec = (fmt.get("vcodec") or "").lower()
+    if codec.startswith(("vp9", "vp09")):
+        return "vp9"
+    if codec.startswith(("avc", "h264")):
+        return "avc1"
+    if codec.startswith(("av01", "av1")):
+        return "av1"
+    return codec.split(".")[0]
 
-        # Extract video properties
-        with YoutubeDL({'quiet': True}) as ydl:
-            info = ydl.extract_info(video_url, download=False)
-            video_format = next(f for f in info['formats'] if f['format_id'] == video_format_id)
-            audio_format = next(f for f in info['formats'] if f['format_id'] == audio_format_id)
 
-        video_title = info.get('title', 'downloaded_video').replace("/", "_")  # Prevent invalid filename characters
-        video_codec = select_video_codec(prefer_cpu=False)
-        print(f'Selected video codec: {video_codec}')
-        print("-------------------------------------------------")
-        video_bitrate = video_format.get('tbr', 0)
-        audio_bitrate = audio_format.get('abr', 0)  # Get audio bitrate for metadata
+def get_best_audio_format(formats):
+    audio = [f for f in formats if _has_audio(f) and not _has_video(f)]
+    return max(audio, key=lambda f: (_number(f, "abr"), _number(f, "tbr")), default=None)
 
-        # File paths
-        output_filename = os.path.basename(output_path)
-        output_dir = os.path.dirname(output_path)
-        merged_input = os.path.join(output_dir, f"{video_title}_temp.mp4")  # Temporary merged video
-        output_watermarked = os.path.join(output_path, f"{video_title}.mp4")
 
-        # Step 1: Download video and audio into a temporary merged file
-        ydl_opts = {
-            'format': f"{video_format_id}+{audio_format_id}",
-            'outtmpl': merged_input,
-            'progress_hooks': [progress_hook],  # Attach the progress hook
-            'postprocessor_args': [
-                # Add metadata during merge
-                '-metadata', f'audio_bitrate={audio_bitrate}kbps',
-                '-metadata', f'video_bitrate={video_bitrate}kbps',
-                '-metadata', f'description=Video Bitrate: {video_bitrate}kbps, Audio Bitrate: {audio_bitrate}kbps',
-                # Add metadata specifically to audio stream
-                '-metadata:s:a:0', f'title={video_title} audio',
-                '-metadata:s:a:0', f'bitrate={audio_bitrate}',
-                # Add metadata specifically to video stream
-                '-metadata:s:v:0', f'title={video_title} video',
-                '-metadata:s:v:0', f'bitrate={video_bitrate}',
-                # Clear any existing metadata that might interfere
-                '-map_metadata', '-1'
-            ],
+def _video_rank(fmt):
+    # Preserve the existing resolution > FPS > VP9 > AVC1 policy;
+    # bitrate and file size break ties. Do not reject AV1-only videos.
+    preference = {"vp9": 2, "avc1": 1}
+    return (_number(fmt, "height"), _number(fmt, "fps"),
+            preference.get(_codec_family(fmt), 0), _number(fmt, "tbr"),
+            _number(fmt, "filesize") or _number(fmt, "filesize_approx"))
+
+
+def get_best_video_format(formats):
+    separate_audio = get_best_audio_format(formats)
+    video_only = [f for f in formats if _has_video(f) and not _has_audio(f)]
+    combined = [f for f in formats if _has_video(f) and _has_audio(f)]
+    # Preserve separate best-video and best-audio selection whenever available.
+    # Fall back to combined streams when separate tracks are unavailable.
+    candidates = video_only if separate_audio and video_only else combined
+    return max(candidates, key=_video_rank, default=None)
+
+
+def filter_matching_video_formats(formats, best_video):
+    if not best_video:
+        return []
+    audio = get_best_audio_format(formats)
+    matching = [
+        f for f in formats
+        if _has_video(f) and (_has_audio(f) == _has_audio(best_video))
+        and (_has_audio(f) or audio is not None)
+        and _number(f, "fps") == _number(best_video, "fps")
+        and _codec_family(f) == _codec_family(best_video)
+    ]
+    # Exact file sizes are not available for every valid YouTube format.
+    return sorted(matching, key=_video_rank, reverse=True)
+
+
+def format_choices(formats):
+    """Return best-first (video format, optional separate audio format) pairs."""
+    audio = get_best_audio_format(formats)
+    best = get_best_video_format(formats)
+    if not best:
+        raise ValueError("No usable video and audio formats were found.")
+    choices = filter_matching_video_formats(formats, best)
+    return [(f, None if _has_audio(f) else audio) for f in choices]
+
+
+def get_playlist_urls(playlist_url):
+    info = _extract(playlist_url, extract_flat=True, ignoreerrors=True,
+                    no_warnings=True, noplaylist=False)
+    urls = []
+    for entry in info.get("entries") or []:
+        if not entry:
+            continue
+        url = entry.get("webpage_url") or entry.get("url")
+        if url:
+            urls.append(url)
+    if not urls:
+        raise ValueError("No available videos were found in this playlist.")
+    return urls
+
+
+def process_url(url, output_path=None, watermark=False,
+                watermark_text=DEFAULT_WATERMARK, progress_callback=None, *, playlist=None):
+    """Fetch titles and formats for a video or playlist without downloading."""
+    kind = url_kind(url)
+    if playlist is None:
+        if kind == "mixed":
+            raise ValueError("Choose whether to download the video or the playlist.")
+        playlist = kind == "playlist"
+    urls = get_playlist_urls(url) if playlist else [url]
+    result = {"is_playlist": playlist, "videos": [], "watermark": watermark}
+    for video_url in urls:
+        video = {"url": video_url, "title": video_url, "formats": [], "status": "pending"}
+        try:
+            info = _extract(video_url, noplaylist=True)
+            video["title"] = info.get("title") or "Unknown Title"
+            video["formats"] = info.get("formats") or []
+            format_choices(video["formats"])  # Confirm usable formats before marking ready.
+            video["status"] = "ready"
+        except Exception as exc:
+            video["status"] = f"Error: {exc}"
+        result["videos"].append(video)
+        if progress_callback:
+            progress_callback({"type": "video_processed", "video": video,
+                               "total_videos": len(urls)})
+    return result
+
+
+def _available_output(output_path, title):
+    # Avoid overwriting prior downloads, including different videos with identical titles.
+    safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).strip(" .") or "downloaded_video"
+    # Keep file names within typical filesystem byte limits.
+    safe = safe.encode("utf-8")[:200].decode("utf-8", errors="ignore")
+    folder = Path(output_path)
+    path = folder / f"{safe}.mp4"
+    number = 2
+    while path.exists():
+        path = folder / f"{safe} ({number}).mp4"
+        number += 1
+    return path
+
+
+def download_video(video_url, video_format_id, audio_format_id, output_path,
+                   watermark=False, watermark_text=DEFAULT_WATERMARK, progress_callback=None):
+    """Download chosen streams, merge to MP4, and optionally add moving text."""
+    output_path = Path(output_path).expanduser().resolve()
+    output_path.mkdir(parents=True, exist_ok=True)
+    info = _extract(video_url, noplaylist=True)
+    formats = {f["format_id"]: f for f in info.get("formats", [])}
+    if video_format_id not in formats or (audio_format_id and audio_format_id not in formats):
+        raise ValueError("Selected format is no longer available. Fetch formats again.")
+    video = formats[video_format_id]
+    audio = formats[audio_format_id] if audio_format_id else video
+    title = info.get("title") or "downloaded_video"
+    video_bitrate = _number(video, "vbr") or _number(video, "tbr")
+    audio_bitrate = _number(audio, "abr")
+    final = _available_output(output_path, title)
+
+    def progress_hook(data):
+        if not progress_callback:
+            return
+        if data.get("status") == "downloading":
+            total = data.get("total_bytes") or data.get("total_bytes_estimate")
+            if total:
+                progress_callback(min(100, 100 * data.get("downloaded_bytes", 0) / total))
+        elif data.get("status") == "finished":
+            progress_callback(100)
+
+    # Keep intermediate files isolated, and allow yt-dlp to report their real extension.
+    with tempfile.TemporaryDirectory(prefix=".yt-download-", dir=output_path) as temp:
+        template = str(Path(temp) / "source.%(ext)s")
+        metadata = [
+            "-metadata", f"audio_bitrate={audio_bitrate}kbps",
+            "-metadata", f"video_bitrate={video_bitrate}kbps",
+            "-metadata", f"description=Video Bitrate: {video_bitrate}kbps, Audio Bitrate: {audio_bitrate}kbps",
+            "-metadata:s:a:0", f"title={title} audio",
+            "-metadata:s:a:0", f"bitrate={audio_bitrate}",
+            "-metadata:s:v:0", f"title={title} video",
+            "-metadata:s:v:0", f"bitrate={video_bitrate}",
+            "-map_metadata", "-1",
+        ]
+        opts = {
+            "format": f"{video_format_id}+{audio_format_id}" if audio_format_id else video_format_id,
+            "noplaylist": True,
+            "outtmpl": template,
+            "merge_output_format": "mp4",
+            "progress_hooks": [progress_hook],
+            "postprocessor_args": {"Merger+ffmpeg_o": metadata, "VideoRemuxer+ffmpeg_o": metadata},
+            "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
         }
-        with YoutubeDL(ydl_opts) as ydl:
-            ydl.download([video_url])
-
-        # Step 2: Apply watermark if enabled
+        with YoutubeDL(opts) as ydl:
+            if ydl.download([video_url]):
+                raise RuntimeError("yt-dlp reported a download failure.")
+        source = Path(temp) / "source.mp4"
+        if not source.is_file() or not source.stat().st_size:
+            raise RuntimeError("The merged MP4 file was not created.")
         if watermark:
-            try:
-                add_moving_watermark(
-                    input_file=merged_input,
-                    output_file=output_watermarked,
-                    watermark_text=watermark_text,
-                    video_codec=video_codec,
-                    video_bitrate=video_bitrate
-                )
-
-                # Delete the temporary merged file only after successful watermarking
-                if os.path.exists(merged_input):
-                    os.remove(merged_input)
-
-                return True  # Video downloaded successfully
-            except Exception as e:
-                return False  # Return False on error during watermarking
-
-        # If watermarking is disabled, rename the temporary file to the final output
-        final_output = f"{output_path}/{video_title}.mp4"
-        os.rename(merged_input, final_output)
-        return True  # Video downloaded successfully
-
-    except Exception as e:
-        return False  # Return False on any error
-
-def process_url(url, output_path, watermark=True, watermark_text="LIMITLESS MEDIA", progress_callback=None):
-    """
-    Process a URL which could be either a single video or a playlist.
-    
-    Args:
-        url (str): YouTube URL (video or playlist)
-        output_path (str): Directory to save the videos
-        watermark (bool): Whether to add watermark
-        watermark_text (str): Text to use for watermark
-        progress_callback (function): Callback for progress updates
-        
-    Returns:
-        dict: Information about the processed videos including:
-            - is_playlist (bool): Whether URL was a playlist
-            - videos (list): List of dictionaries containing:
-                - url: Video URL
-                - title: Video title
-                - formats: Available formats
-                - status: Download status
-    """
-    result = {
-        'is_playlist': False,
-        'videos': [],
-        'watermark': watermark  # Store watermark state in result
-    }
-    
-    try:
-        if is_playlist(url):
-            result['is_playlist'] = True
-            video_urls = get_playlist_urls(url)           
-            
-            # Process each video in the playlist
-            for video_url in video_urls:
-                video_info = {
-                    'url': video_url,
-                    'title': None,
-                    'formats': None,
-                    'status': 'pending'
-                }
-                
-                try:
-                    # Get available formats for the video
-                    formats = get_video_formats(video_url)
-                    video_info['formats'] = formats
-                    
-                    # Get video title for the info
-                    with YoutubeDL({'quiet': True}) as ydl:
-                        info = ydl.extract_info(video_url, download=False)
-                        video_info['title'] = info.get('title', 'Unknown Title')
-                    
-                    video_info['status'] = 'ready'
-                    
-                except Exception as e:
-                    video_info['status'] = f'error: {str(e)}'
-                
-                result['videos'].append(video_info)
-                
-                # Call progress callback if provided
-                if progress_callback:
-                    progress_callback({
-                        'type': 'video_processed',
-                        'video': video_info,
-                        'total_videos': len(video_urls)
-                    })
-            
-        else:
-            # Single video processing
-            video_info = {
-                'url': url,
-                'title': None,
-                'formats': None,
-                'status': 'pending'
-            }
-            
-            try:
-                # Get available formats for the video
-                formats = get_video_formats(url)
-                video_info['formats'] = formats
-                
-                # Get video title
-                with YoutubeDL({'quiet': True}) as ydl:
-                    info = ydl.extract_info(url, download=False)
-                    video_info['title'] = info.get('title', 'Unknown Title')
-                
-                video_info['status'] = 'ready'
-                
-            except Exception as e:
-                video_info['status'] = f'error: {str(e)}'
-            
-            result['videos'].append(video_info)
-            
-            # Call progress callback if provided
-            if progress_callback:
-                progress_callback({
-                    'type': 'video_processed',
-                    'video': video_info,
-                    'total_videos': 1
-                })
-        
-        return result
-        
-    except Exception as e:
-        raise Exception(f"Error processing URL: {str(e)}")
+            marked = Path(temp) / "watermarked.mp4"
+            add_moving_watermark(str(source), str(marked),
+                                 watermark_text.strip() or DEFAULT_WATERMARK,
+                                 video_bitrate=video_bitrate)
+            if not marked.is_file() or not marked.stat().st_size:
+                raise RuntimeError("FFmpeg did not create the watermarked video.")
+            source = marked
+        os.replace(source, final)
+    return True

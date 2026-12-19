@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.0] - 2026-12-19
+- Repair the shared individual-video and playlist workflow and ask which to download for mixed video/playlist URLs.
+- Add Download Best Quality while preserving manual format selection and playlist video checkboxes.
+- Start with watermarking disabled; allow customizing and remembering the existing moving text.
+- Add an executable macOS Launch.command and isolated first-launch dependency installation.
+- Accept formats with unknown file sizes, handle alternate codecs and combined streams, report download failures, and avoid overwriting existing videos.
+- Add unit and local integration tests.
+
 ## [3.0.1] - 2024-01-30
 ### Changed
 - Changed download from mkv to mp4
