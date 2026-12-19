@@ -65,7 +65,8 @@ cd YTDownloadWithWM
    - **Fetch Best Video Formats:** view available formats, choose the format,
      select or unselect individual playlist videos, and adjust their watermark
      checkboxes before clicking **Download Video** or **Download Selected Videos**.
-4. Individual videos are saved directly in the selected folder; playlists use
+4. The in-window status banner shows downloading, merging, watermarking (if enabled), and final completion. Single-video completion also displays the audio track selected.
+5. Individual videos are saved directly in the selected folder; playlists use
    the existing `Videos` subfolder. Existing files are not overwritten.
 
 Use the application only to download content you own or have permission to download.
@@ -88,7 +89,7 @@ downloads are required for the test suite.
 3. **Codec**: Prioritizes VP9 over AVC1 for better quality
 
 ### Audio Selection
-- Automatically selects the audio format with the highest bitrate
+- Prioritizes the original audio track (based on YouTube metadata), then chooses the highest available bitrate within the preferred track. Explicitly dubbed/descriptive tracks are excluded. If YouTube does not identify the original track, the app uses a non-dubbed/default track and labels it original unconfirmed.
 - Merges with the selected video format during download
 
 ### Watermarking

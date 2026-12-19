@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from downloader import (
-    DEFAULT_WATERMARK, download_video, format_choices, process_url, url_kind,
+    DEFAULT_WATERMARK, audio_track_description, download_video, format_choices, process_url, url_kind,
 )
 from version_variable import VERSION
 
@@ -35,6 +35,23 @@ def format_description(fmt):
     return (f"{fmt.get('format_note') or fmt.get('format_id')}  |  "
             f"ID: {fmt.get('format_id')}  |  {fmt.get('resolution') or fmt.get('height') or 'N/A'}  |  "
             f"{fmt.get('fps') or 'N/A'} FPS  |  {size_label}")
+
+
+def completion_message(success, total, failures, watermarked):
+    """Keep completion distinct from stream download and watermark processing."""
+    if failures or success != total or total == 0:
+        if success == 0:
+            return f"Download failed — no videos saved ({total} attempted).", "error"
+        return (f"Finished with errors — {success} of {total} videos saved; "
+                f"{watermarked} watermarked.", "warning")
+    if success == 1:
+        return ("Download and watermark complete! Video saved." if watermarked
+                else "Download complete! Video saved."), "success"
+    if watermarked == success:
+        return f"Downloads and watermarking complete! {success} videos saved.", "success"
+    if watermarked:
+        return f"Downloads complete! {success} videos saved; {watermarked} watermarked.", "success"
+    return f"Downloads complete! {success} videos saved.", "success"
 
 
 class DownloaderApp:
@@ -82,7 +99,20 @@ class DownloaderApp:
         self.fetch_button.pack(side="left", padx=8)
         self.progress = ttk.Progressbar(top, mode="determinate", maximum=100)
         self.progress.pack(fill="x", pady=(12, 4))
-        ttk.Label(top, textvariable=self.status, wraplength=850).pack(anchor="w")
+        # A persistent in-window notification; do not rely on Terminal output or popups.
+        self.status_banner = tk.Label(
+            top, textvariable=self.status, font=("Helvetica", 13, "bold"),
+            anchor="w", justify="left", wraplength=850, padx=12, pady=10,
+            background="#eef2f6", foreground="#202934",
+        )
+        self.status_banner.pack(fill="x")
+
+        def resize_status(event):
+            width = max(100, event.width - 24)
+            if int(self.status_banner.cget("wraplength")) != width:
+                self.status_banner.configure(wraplength=width)
+
+        self.status_banner.bind("<Configure>", resize_status)
 
         footer = ttk.Frame(root, padding=(16, 5))
         footer.pack(side="bottom", fill="x")
@@ -138,7 +168,7 @@ class DownloaderApp:
         try:
             kind = url_kind(url)
         except ValueError as exc:
-            self.status.set(str(exc))
+            self.set_status(str(exc))
             return None
         if kind == "mixed":
             answer = messagebox.askyesnocancel(
@@ -148,7 +178,7 @@ class DownloaderApp:
                 parent=self.root,
             )
             if answer is None:
-                self.status.set("Cancelled.")
+                self.set_status("Cancelled.")
                 return None
             return url, answer
         return url, kind == "playlist"
@@ -156,9 +186,21 @@ class DownloaderApp:
     def choose_folder(self, playlist):
         folder = filedialog.askdirectory(parent=self.root, title="Select Download Folder", mustexist=True)
         if not folder:
-            self.status.set("Download cancelled.")
+            self.set_status("Download cancelled.")
             return None
         return str(Path(folder) / "Videos") if playlist else folder
+
+    def set_status(self, message, tone="normal"):
+        colors = {
+            "normal": ("#eef2f6", "#202934"),
+            "working": ("#e6efff", "#16427c"),
+            "success": ("#dff3e5", "#185b2c"),
+            "warning": ("#fff1d6", "#754700"),
+            "error": ("#ffe3e3", "#842222"),
+        }
+        background, foreground = colors[tone]
+        self.status_banner.configure(background=background, foreground=foreground)
+        self.status.set(message)
 
     def set_busy(self, busy):
         self.busy = busy
@@ -178,17 +220,22 @@ class DownloaderApp:
             while True:
                 event, payload = self.events.get_nowait()
                 if event == "status":
-                    self.status.set(payload)
+                    self.set_status(payload, "working")
                 elif event == "progress":
                     self.progress["value"] = payload
                 elif event == "results":
                     self.show_results(payload)
                 elif event == "error":
-                    self.status.set(str(payload))
+                    self.set_status(str(payload), "error")
                     messagebox.showerror("Download error", str(payload), parent=self.root)
                 elif event == "complete":
-                    success, total, failures = payload
-                    self.status.set(f"Downloaded {success} of {total} video(s).")
+                    success, total, failures, watermarked, audio_summary = payload
+                    message, tone = completion_message(success, total, failures, watermarked)
+                    if audio_summary:
+                        message += f"\nAudio: {audio_summary}"
+                    self.set_status(message, tone)
+                    if success == total and success > 0:
+                        self.progress["value"] = 100
                     if failures:
                         messagebox.showwarning("Some downloads failed",
                                                "\n\n".join(failures[:5]) +
@@ -203,6 +250,7 @@ class DownloaderApp:
     def start_worker(self, work):
         self.set_busy(True)
         self.progress["value"] = 0
+        self.set_status("Starting…", "working")
 
         def run():
             try:
@@ -270,15 +318,27 @@ class DownloaderApp:
                                  values=[format_description(fmt) for fmt, _ in choices])
             combo.pack(fill="x")
             combo.current(0)
+            audio_label = ttk.Label(frame, wraplength=650)
+            audio_label.pack(anchor="w", pady=(4, 0))
+
+            def update_audio_label(event=None, box=combo, options=choices,
+                                   info=video, label=audio_label):
+                index = box.current()
+                if index >= 0:
+                    fmt, audio = options[index]
+                    label.config(text=f"Audio: {audio_track_description(audio or fmt, info['formats'])}")
+
+            combo.bind("<<ComboboxSelected>>", update_audio_label)
+            update_audio_label()
             controls.extend([watermark, combo])
             self.rows.append({"video": video, "selected": selected, "watermark": checked,
                               "choices": choices, "combo": combo, "controls": controls})
         if self.rows:
             self.selected_button.config(text="Download Selected Videos" if self.playlist else "Download Video")
             self.selection_bar.pack(side="bottom", fill="x", pady=6, before=self.results.winfo_children()[-1])
-            self.status.set(f"Formats ready for {len(self.rows)} of {len(result['videos'])} video(s).")
+            self.set_status(f"Formats ready for {len(self.rows)} of {len(result['videos'])} video(s).")
         else:
-            self.status.set("No downloadable formats were found. See video errors below.")
+            self.set_status("No downloadable formats were found. See video errors below.")
 
     def download_selected(self):
         jobs = []
@@ -287,12 +347,12 @@ class DownloaderApp:
                 continue
             index = row["combo"].current()
             if index < 0:
-                self.status.set("Select a video format first.")
+                self.set_status("Select a video format first.")
                 return
             fmt, audio = row["choices"][index]
             jobs.append((row["video"], fmt, audio, row["watermark"].get()))
         if not jobs:
-            self.status.set("No videos selected for download.")
+            self.set_status("No videos selected for download.")
             return
         folder = self.choose_folder(self.playlist)
         if folder is not None:
@@ -328,28 +388,55 @@ class DownloaderApp:
         failures = list(failures or [])
         total = len(jobs) + len(failures)
         success = 0
+        watermarked = 0
+        audio_summary = None
         self.emit("progress", 0)
         for i, (video, fmt, audio, watermark) in enumerate(jobs, 1):
-            self.emit("status", f"Downloading {i} of {len(jobs)}: {video['title']}")
+            audio_description = audio_track_description(audio or fmt, video.get("formats", ()))
+            self.emit("status", f"Downloading {i} of {len(jobs)}: {video['title']} — Audio: {audio_description}")
+
+            highest_progress = 0
 
             def progress(percent):
-                # A stream completing does not mean merging/watermarking is done.
-                # Keep the overall bar below completion until the job returns.
-                self.emit("progress", ((i - 1) + min(percent, 95) / 100) / len(jobs) * 100)
+                nonlocal highest_progress
+                # Stream progress may restart when switching from video to audio.
+                # Never show completion until the final MP4 is actually saved.
+                highest_progress = max(highest_progress, min(percent, 95))
+                self.emit("progress", ((i - 1) + highest_progress / 100) / len(jobs) * 100)
+
+            def stage(phase):
+                current = f"{i} of {len(jobs)}: {video['title']}"
+                messages = {
+                    "downloading": f"Downloading {current} — Audio: {audio_description}",
+                    "merging": f"Combining video and audio — {current}",
+                    "downloaded": f"Download finished — preparing watermark ({current})" if watermark
+                                  else f"Download finished — saving ({current})",
+                    "watermarking": f"Download finished — applying watermark… {current}",
+                    "saving": f"Watermark applied — saving final video ({current})" if watermark
+                              else f"Saving final video — {current}",
+                    "saved": f"Video downloaded and watermarked — {current}" if watermark
+                             else f"Video downloaded — {current}",
+                }
+                if phase in messages:
+                    self.emit("status", messages[phase])
 
             try:
                 downloaded = download_video(
                     video["url"], fmt["format_id"], audio["format_id"] if audio else None,
                     folder, watermark=watermark, watermark_text=text,
-                    progress_callback=progress,
+                    progress_callback=progress, stage_callback=stage,
                 )
                 if not downloaded:
                     raise RuntimeError("Download did not complete.")
                 success += 1
+                if total == 1:
+                    audio_summary = audio_description
+                if watermark:
+                    watermarked += 1
             except Exception as exc:
                 failures.append(f"{video['title']}: {exc}")
             self.emit("progress", i / len(jobs) * 100)
-        self.emit("complete", (success, total, failures))
+        self.emit("complete", (success, total, failures, watermarked, audio_summary))
 
 
 def main():

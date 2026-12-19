@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.1.2] - 2026-12-19
+- Add a prominent in-window completion notification for downloads and watermarking.
+- Show download, merge, watermark and save stages; keep success visible until the next action.
+- Distinguish partial failures from successful completion.
+- Prefer original-language audio before bitrate and exclude explicitly dubbed and descriptive tracks; display the selected audio track in the interface.
+
 ## [3.1.1] - 2026-12-19
 - Fix the macOS launcher to prefer an active Conda Python and recognize standard Anaconda and Miniconda locations before Homebrew. Verify Tcl initializes before creating the local environment.
 
