@@ -1,5 +1,8 @@
 # Changelog
 
+## [3.1.1] - 2026-12-19
+- Fix the macOS launcher to prefer an active Conda Python and recognize standard Anaconda and Miniconda locations before Homebrew. Verify Tcl initializes before creating the local environment.
+
 ## [3.1.0] - 2026-12-19
 - Repair the shared individual-video and playlist workflow and ask which to download for mixed video/playlist URLs.
 - Add Download Best Quality while preserving manual format selection and playlist video checkboxes.
